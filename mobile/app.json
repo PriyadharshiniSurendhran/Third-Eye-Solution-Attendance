@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Staff Management",
+    "slug": "staff-management-employee",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "platforms": ["android"],
+    "android": {"package": "com.staffmanagement.employee"},
+    "plugins": ["expo-secure-store"]
+  }
+}

@@ -4,7 +4,7 @@ Staff Management is a self-hosted web application with separate Admin and Employ
 
 ## Run locally
 
-Requires Node.js 24 or later. Dependencies are bundled with Node.
+Requires Node.js 24 or later. The local SQLite backend uses the built-in Node SQLite module.
 
 ```sh
 cp .env.example .env
@@ -93,3 +93,33 @@ to production mode. Keep demo and temporary localhost access disabled.
 GitHub Pages serves static files. The staff portal requires a running backend
 and persistent database, so use the GitHub repository as the deployment source
 for the container host.
+
+
+## Deploy to Netlify with hosted SQLite
+
+This configuration serves the existing web UI from `public/` and runs the
+`/api/v1` routes as a Node.js 24 Netlify Function. The function stores records
+in a Turso SQLite database over TLS. Netlify's local function filesystem is
+ephemeral. The Android app can use the deployed HTTPS origin as its API URL.
+
+1. Push the complete source tree, including `app.mjs`, `lib/`, `migrations/`,
+   `netlify/`, `netlify.toml`, and the root lockfile. Use **Import an existing
+   project** in Netlify and select this repository. The build config lives
+   at the repository root.
+2. Create a new database on Turso's free plan. Set `TURSO_DATABASE_URL`
+   and `TURSO_AUTH_TOKEN` as Netlify function environment variables.
+3. Set `APP_ORIGIN` to the exact HTTPS Netlify origin without a trailing
+   slash and set a unique `ADMIN_PASSWORD` of at least 12 characters as
+   a function secret. Turn off demo and localhost open mode.
+4. Deploy. On the first API request, the server applies SQL migrations and
+   provisions the initial administrator. Sign in as `admin` and change the
+   initial password. The new database starts empty of employee records.
+
+Hosted uploads are capped at 3 MiB per file. Approved leave and attendance
+calculations remain in the shared API. Reminder records are refreshed on
+dashboard and inbox requests on Netlify. The local Node server also runs a
+periodic reminder check. Netlify and Turso free tiers have usage limits, and
+serverless requests can have a cold start.
+
+Keep database tokens and admin passwords out of GitHub. The production portal
+does not transfer data from the local SQLite file automatically.

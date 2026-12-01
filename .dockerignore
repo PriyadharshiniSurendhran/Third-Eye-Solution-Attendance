@@ -1,6 +1,9 @@
 **
 !Dockerfile
 !server.mjs
+!app.mjs
+!lib/
+!lib/*.mjs
 !time.mjs
 !migrations/
 !migrations/*.sql

@@ -237,11 +237,13 @@ function settingsPage(data){
 }
 const handlers={dashboard,employees,scan:scanPage,attendance,tasks,verification:d=>tasks(d,true),requests,notifications,settings:settingsPage};
 let refreshId=0;
-async function refresh(){
+async function refresh({navigation=false}={}){
   const id=++refreshId;
-  const data=await api('/me');
-  if(id!==refreshId)return;
-  Object.assign(state,data);
+  if(!navigation || !state.user){
+    const data=await api('/me');
+    if(id!==refreshId)return;
+    Object.assign(state,data);
+  }
   if(state.user.must_change){login(true);return;}
   const current=page();
   const urls={dashboard:'/dashboard',employees:'/employees',attendance:'/attendance?'+new URLSearchParams(state.query.attendance||{}),tasks:'/tasks',verification:'/tasks',requests:'/requests',settings:'/settings'};
@@ -443,7 +445,7 @@ document.addEventListener('change',event=>{
 });
 window.addEventListener('hashchange',()=>{
   closeDialog();
-  if(state.user&&!state.user.must_change)busy(null,refresh);
+  if(state.user&&!state.user.must_change)busy(null,()=>refresh({navigation:true}));
 });
 async function openPortal(){
   try{await refresh();}

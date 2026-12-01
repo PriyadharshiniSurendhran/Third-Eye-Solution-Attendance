@@ -209,15 +209,20 @@ export function createApp({db,readMigration,hosted=false}){
   }
   async function reminders(){
     const now=iso(),soon=iso(Date.now()+86400000),s=(await settings());
-    for(const task of (await all("SELECT id,employee,title,due FROM tasks WHERE status IN ('Assigned','In Progress','Rejected') AND due<=?",soon))){
-      if(!s.deadline_reminders)continue;
-      if(task.due<now)(await notifyAdmins('Overdue task: '+task.title,'overdue-'+task.id));
-      else (await notify(task.employee,'Due within 24 hours: '+task.title,'due-'+task.id));
-    }
-    if(!s.attendance_reminders)return;
-    for(const row of (await all('SELECT attendance.id,users.name FROM attendance JOIN users ON users.id=employee WHERE check_out IS NULL AND scheduled_out<?',now))){
-      (await notifyAdmins('Missing check-out: '+row.name,'incomplete-'+row.id));
-    }
+    if(s.deadline_reminders)await run(`INSERT OR IGNORE INTO notifications(recipient,message,created,event_key)
+      SELECT admins.id,'Overdue task: '||tasks.title,?,'overdue-'||tasks.id
+      FROM tasks CROSS JOIN users AS admins
+      WHERE tasks.status IN ('Assigned','In Progress','Rejected') AND tasks.due<?
+        AND admins.role='ADMIN' AND admins.active=1
+      UNION ALL
+      SELECT employee,'Due within 24 hours: '||title,?,'due-'||id
+      FROM tasks WHERE status IN ('Assigned','In Progress','Rejected') AND due BETWEEN ? AND ?`,now,now,now,now,soon);
+    if(s.attendance_reminders)await run(`INSERT OR IGNORE INTO notifications(recipient,message,created,event_key)
+      SELECT admins.id,'Missing check-out: '||employees.name,?,'incomplete-'||attendance.id
+      FROM attendance JOIN users AS employees ON employees.id=attendance.employee
+      CROSS JOIN users AS admins
+      WHERE attendance.check_out IS NULL AND attendance.scheduled_out<?
+        AND admins.role='ADMIN' AND admins.active=1`,now,now);
   }
   const taskList=async (user)=>(await all(`SELECT t.*,u.name,u.username,s.id AS submission_id,s.description AS completion,s.file AS report,s.created AS submitted,
     (SELECT comment FROM reviews WHERE submission=s.id ORDER BY id DESC LIMIT 1) AS review_comment,
@@ -261,9 +266,12 @@ export function createApp({db,readMigration,hosted=false}){
       const user=(await get("SELECT "+publicFields+" FROM users WHERE id=? AND username=? AND role='EMPLOYEE' AND active=1",temporary.id,localEmployee));
       if(user)return {user:{...user,must_change:0},token:tokenHash,expires:temporary.expires,temporary:true};
     }
-    const login=token&&(await get('SELECT user_id,expires FROM sessions JOIN users ON users.id=user_id WHERE token=? AND expires>? AND users.active=1',tokenHash,Date.now()));
+    const login=token&&(await get(`SELECT ${publicFields.split(',').map(field=>'users.'+field).join(',')},sessions.expires AS session_expires
+      FROM sessions JOIN users ON users.id=sessions.user_id
+      WHERE sessions.token=? AND sessions.expires>? AND users.active=1`,tokenHash,Date.now()));
     if(!login)fail('Sign in to continue.',401);
-    return {user:(await get('SELECT '+publicFields+' FROM users WHERE id=?',login.user_id)),token:tokenHash,expires:login.expires};
+    const {session_expires:expires,...user}=login;
+    return {user,token:tokenHash,expires};
   }
   function cookie(res,value,age){
     res.setHeader('Set-Cookie','staff_session='+value+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+age+(secure?'; Secure':''));

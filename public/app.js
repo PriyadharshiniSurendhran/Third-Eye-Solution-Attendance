@@ -48,6 +48,15 @@ const textarea=(label,name,required=true)=>'<label class="wide">'+esc(label)+'<t
 const upload=(label,name='file',images=false)=>input(label,name,'','file','accept="'+(images?'image/png,image/jpeg':'application/pdf,image/png,image/jpeg')+'"');
 const metric=(label,value,symbol)=>'<div class="metric"><div class="metric-label">'+esc(label)+'<span class="metric-icon">'+icon(symbol)+'</span></div><strong>'+esc(value)+'</strong></div>';
 const download=(id,label)=>id?link(label,'/api/v1/files/'+id):'—';
+const pageCache=new Map();
+const pageCacheDuration=15000;
+let cacheRevision=0;
+let refreshId=0;
+function invalidatePageCache(){
+  pageCache.clear();
+  cacheRevision++;
+  refreshId++;
+}
 let toastTimer;
 function toast(message,error=false){
   clearTimeout(toastTimer);toastBox.className=error?'error':'';toastBox.textContent=message;toastBox.hidden=false;
@@ -58,9 +67,10 @@ async function api(path,body){
   const payload=await response.json();
   if(!response.ok){
     const error=Object.assign(new Error(payload.error),{status:response.status});
-    if(error.status===401&&state.user){state.user=null;login();}
+    if(error.status===401&&state.user){invalidatePageCache();state.user=null;login();}
     throw error;
   }
+  if(body!==undefined)invalidatePageCache();
   return payload;
 }
 function formDialog(label,fields,submit,onSave,formAction){
@@ -236,7 +246,12 @@ function settingsPage(data){
     panel('Audit logs',table(['Time','Administrator or employee','Action','Record'],data.audit.map(a=>[esc(time(a.created,true)),esc(a.name),esc(a.action),esc(a.entity+' '+(a.record??''))])));
 }
 const handlers={dashboard,employees,scan:scanPage,attendance,tasks,verification:d=>tasks(d,true),requests,notifications,settings:settingsPage};
-let refreshId=0;
+function renderPage(current,next){
+  state.data=next;
+  if(current==='dashboard')state.timezone=next.settings.timezone;
+  shell(handlers[current](next||state.notifications));
+  if(current==='scan')document.querySelector('[name=barcode]')?.focus();
+}
 async function refresh({navigation=false}={}){
   const id=++refreshId;
   if(!navigation || !state.user){
@@ -244,17 +259,30 @@ async function refresh({navigation=false}={}){
     if(id!==refreshId)return;
     Object.assign(state,data);
   }
-  if(state.user.must_change){login(true);return;}
+  if(state.user.must_change){invalidatePageCache();login(true);return;}
   const current=page();
   const urls={dashboard:'/dashboard',employees:'/employees',attendance:'/attendance?'+new URLSearchParams(state.query.attendance||{}),tasks:'/tasks',verification:'/tasks',requests:'/requests',settings:'/settings'};
-  const [next,notes,people]=await Promise.all([urls[current]?api(urls[current]):null,api('/notifications'),admin()&&current!=='employees'?api('/employees'):null]);
-  if(id!==refreshId)return;
+  const resource=urls[current]||'/'+current;
+  const key=state.user.role+':'+state.user.id+':'+current+':'+resource;
+  const cached=pageCache.get(key);
+  if(navigation){
+    if(cached && cached.until>Date.now() && state.expires>Date.now()){
+      state.notifications=cached.notes;
+      state.employees=cached.people;
+      renderPage(current,cached.data);
+    }else{
+      state.data=null;
+      shell('<h1>'+esc(paths[current])+'</h1><p role="status">Loading…</p>');
+    }
+  }
+  const revision=cacheRevision;
+  const [next,notes,people]=await Promise.all([urls[current]?api(resource):null,api('/notifications'),admin()&&current!=='employees'?api('/employees'):null]);
+  if(id!==refreshId || revision!==cacheRevision || current!==page())return;
   state.notifications=notes;
   state.employees=people||(current==='employees'?next:[]);
-  state.data=next;
-  if(current==='dashboard')state.timezone=next.settings.timezone;
-  shell(handlers[current](next||notes));
-  if(current==='scan')document.querySelector('[name=barcode]')?.focus();
+  renderPage(current,next);
+  if(pageCache.size>=24)pageCache.delete(pageCache.keys().next().value);
+  pageCache.set(key,{data:next,notes,people:state.employees,until:Date.now()+pageCacheDuration});
 }
 const required='required maxlength="200"';
 const passwordInput=(label,name)=>input(label,name,'','password','required minlength="12" maxlength="128" autocomplete="new-password"');

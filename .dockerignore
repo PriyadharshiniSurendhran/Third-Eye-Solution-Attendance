@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!server.mjs
+!time.mjs
+!migrations/
+!migrations/*.sql
+!public/
+!public/*.html
+!public/*.css
+!public/*.js
+!public/*.jpg

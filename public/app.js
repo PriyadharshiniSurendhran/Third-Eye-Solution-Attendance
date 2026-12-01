@@ -51,9 +51,11 @@ const download=(id,label)=>id?link(label,'/api/v1/files/'+id):'—';
 const pageCache=new Map();
 const pageCacheDuration=15000;
 let cacheRevision=0;
+let notificationRefreshUntil=0;
 let refreshId=0;
 function invalidatePageCache(){
   pageCache.clear();
+  notificationRefreshUntil=0;
   cacheRevision++;
   refreshId++;
 }
@@ -261,14 +263,17 @@ async function refresh({navigation=false}={}){
   }
   if(state.user.must_change){invalidatePageCache();login(true);return;}
   const current=page();
+  if(current==='scan'){
+    renderPage(current,null);
+    return;
+  }
   const urls={dashboard:'/dashboard',employees:'/employees',attendance:'/attendance?'+new URLSearchParams(state.query.attendance||{}),tasks:'/tasks',verification:'/tasks',requests:'/requests',settings:'/settings'};
   const resource=urls[current]||'/'+current;
   const key=state.user.role+':'+state.user.id+':'+current+':'+resource;
   const cached=pageCache.get(key);
   if(navigation){
     if(cached && cached.until>Date.now() && state.expires>Date.now()){
-      state.notifications=cached.notes;
-      state.employees=cached.people;
+      if(cached.people)state.employees=cached.people;
       renderPage(current,cached.data);
     }else{
       state.data=null;
@@ -276,13 +281,38 @@ async function refresh({navigation=false}={}){
     }
   }
   const revision=cacheRevision;
-  const [next,notes,people]=await Promise.all([urls[current]?api(resource):null,api('/notifications'),admin()&&current!=='employees'?api('/employees'):null]);
-  if(id!==refreshId || revision!==cacheRevision || current!==page())return;
-  state.notifications=notes;
-  state.employees=people||(current==='employees'?next:[]);
+  const needsNotes=current==='notifications'||(current==='dashboard'&&!admin());
+  const needsPeople=admin()&&['attendance','requests'].includes(current);
+  const isCurrent=()=>id===refreshId&&revision===cacheRevision&&current===page();
+  const [next,notes,people]=await Promise.all([
+    urls[current]?api(resource):null,
+    needsNotes?api('/notifications'):null,
+    needsPeople?api('/employees'):null,
+  ]);
+  if(!isCurrent())return;
+  if(notes){
+    state.notifications=notes;
+    notificationRefreshUntil=Date.now()+30000;
+  }
+  if(current==='employees')state.employees=next;
+  if(people)state.employees=people;
   renderPage(current,next);
+  if(!needsNotes&&notificationRefreshUntil<=Date.now()){
+    notificationRefreshUntil=Date.now()+30000;
+    api('/notifications').then(latest=>{
+      if(revision!==cacheRevision)return;
+      state.notifications=latest;
+      const icon=root.querySelector('.top a[href="#notifications"]');
+      if(!icon)return;
+      const unread=latest.filter(note=>!note.read).length;
+      icon.querySelector('.count')?.remove();
+      if(unread)icon.insertAdjacentHTML('beforeend','<span class="count">'+unread+'</span>');
+    }).catch(()=>{
+      if(revision===cacheRevision)notificationRefreshUntil=0;
+    });
+  }
   if(pageCache.size>=24)pageCache.delete(pageCache.keys().next().value);
-  pageCache.set(key,{data:next,notes,people:state.employees,until:Date.now()+pageCacheDuration});
+  pageCache.set(key,{data:next,people:current==='employees'?next:people,until:Date.now()+pageCacheDuration});
 }
 const required='required maxlength="200"';
 const passwordInput=(label,name)=>input(label,name,'','password','required minlength="12" maxlength="128" autocomplete="new-password"');
@@ -380,7 +410,11 @@ const actionHandlers={
     const item=state.data.find(r=>r.id===id);
     infoDialog('Attendance corrections',list(item.corrections.map(r=>[esc(r.admin+' · '+r.reason),esc(time(r.created,true))]),'No corrections.'));
   },
-  'task-add':taskForm,
+  'task-add':async()=>{
+    const id=refreshId;
+    state.employees=await api('/employees');
+    if(id===refreshId)taskForm();
+  },
   'task-detail':id=>taskDetail(state.data.find(t=>t.id===id)),
   'task-start':async id=>{await api('/tasks/progress',{id});closeDialog();toast('Task started.');await refresh();},
   'task-submit':id=>{

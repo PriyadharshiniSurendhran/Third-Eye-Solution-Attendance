@@ -162,34 +162,39 @@ export function createApp({db,readMigration,hosted=false}){
     return {...saved,name:person.name};
   }
   async function report(query,only){
-    const s=(await settings()),now=iso(),current=(await today());
+    const s=await settings(),now=iso(),current=local(now,s.timezone).slice(0,10);
     const from=date(query.get('from')||current),to=date(query.get('to')||current);
     if(to<from||day(from,366)<to)fail('Choose a date range of at most 367 days.');
-    const records=await all('SELECT * FROM attendance WHERE date BETWEEN ? AND ? AND (? IS NULL OR employee=?)',from,to,only,only);
-    const holidays=new Set((await all('SELECT date FROM holidays WHERE date BETWEEN ? AND ?',from,to)).map(r=>r.date));
+    const [records,holidayRows,leave,correctionRows,defaults,assignmentRows,people]=await Promise.all([
+      all('SELECT * FROM attendance WHERE date BETWEEN ? AND ? AND (? IS NULL OR employee=?)',from,to,only,only),
+      all('SELECT date FROM holidays WHERE date BETWEEN ? AND ?',from,to),
+      all("SELECT employee,start_date,end_date FROM requests WHERE type='Full-Day Leave' AND status='Approved' AND end_date>=? AND start_date<=? AND (? IS NULL OR employee=?)",from,to,only,only),
+      all(`SELECT audit.record,audit.detail,audit.created,users.name AS admin
+        FROM audit JOIN users ON users.id=audit.actor JOIN attendance ON attendance.id=audit.record
+        WHERE audit.entity='attendance' AND audit.action='Correct attendance'
+          AND attendance.date BETWEEN ? AND ? AND (? IS NULL OR attendance.employee=?)
+        ORDER BY audit.id`,from,to,only,only),
+      all('SELECT * FROM default_shift_history WHERE effective<=? ORDER BY effective DESC',to),
+      all('SELECT * FROM employee_shift_assignments WHERE effective<=? AND (? IS NULL OR employee=?) ORDER BY effective DESC',to,only,only),
+      all("SELECT id,username,name,department,active,joined FROM users WHERE role='EMPLOYEE' AND (? IS NULL OR id=?) ORDER BY name",only,only),
+    ]);
+    const holidays=new Set(holidayRows.map(row=>row.date));
     const stored=new Map(records.map(row=>[row.employee+':'+row.date,row]));
-    const leave=(await all("SELECT employee,start_date,end_date FROM requests WHERE type='Full-Day Leave' AND status='Approved' AND end_date>=? AND start_date<=?",from,to));
     const corrections=new Map();
-    const correctionRows=await all(`SELECT audit.record,audit.detail,audit.created,users.name AS admin
-      FROM audit JOIN users ON users.id=audit.actor JOIN attendance ON attendance.id=audit.record
-      WHERE audit.entity='attendance' AND audit.action='Correct attendance'
-        AND attendance.date BETWEEN ? AND ? AND (? IS NULL OR attendance.employee=?)
-      ORDER BY audit.id`,from,to,only,only);
     for(const event of correctionRows){
       const events=corrections.get(event.record)||[];
       events.push({...JSON.parse(event.detail),admin:event.admin,created:event.created});
       corrections.set(event.record,events);
     }
-    const defaults=await all('SELECT * FROM default_shift_history WHERE effective<=? ORDER BY effective DESC',to);
     const assignments=new Map();
-    for(const assignment of await all('SELECT * FROM employee_shift_assignments WHERE effective<=? ORDER BY effective DESC',to)){
+    for(const assignment of assignmentRows){
       const entries=assignments.get(assignment.employee)||[];
       entries.push(assignment);
       assignments.set(assignment.employee,entries);
     }
     const result=[];
-    for(const person of (await all("SELECT "+publicFields+" FROM users WHERE role='EMPLOYEE' ORDER BY name"))){
-      if((only&&person.id!==only)||(query.get('employee')&&String(person.id)!==query.get('employee'))||(query.get('department')&&person.department!==query.get('department')))continue;
+    for(const person of people){
+      if((query.get('employee')&&String(person.id)!==query.get('employee'))||(query.get('department')&&person.department!==query.get('department')))continue;
       for(let d=from;d<=to;d=day(d,1)){
         const saved=stored.get(person.id+':'+d);
         if(!saved&&(!person.active||d>current||(person.joined&&d<person.joined)))continue;
@@ -352,12 +357,18 @@ export function createApp({db,readMigration,hosted=false}){
     const admin=u.role==='ADMIN';
     if(route==='/dashboard'&&!writing){
       (await reminders());
-      const current=(await today()), own=admin?null:u.id;
-      const rows=(await report(new URLSearchParams({from:day(current,-29),to:current}),own));
-      const daily=rows.filter(r=>r.date===current);
-      return {today:current,settings:{timezone:(await settings()).timezone,...(await shiftSettings(u,current,(await settings())))},daily,rows,
-        total:admin?(await get("SELECT COUNT(*) AS total FROM users WHERE role='EMPLOYEE' AND active=1")).total:1,
-        tasks:(await taskList(u)),requests:(await requestList(u)),activities:admin?(await all('SELECT audit.action,audit.entity,audit.created,users.name FROM audit JOIN users ON actor=users.id ORDER BY audit.id DESC LIMIT 12')):[]};
+      const preferences=await settings();
+      const current=local(Date.now(),preferences.timezone).slice(0,10), own=admin?null:u.id;
+      const [rows,workingShift,total,tasks,requests,activities]=await Promise.all([
+        report(new URLSearchParams({from:day(current,-29),to:current}),own),
+        shiftSettings(u,current,preferences),
+        admin?get("SELECT COUNT(*) AS total FROM users WHERE role='EMPLOYEE' AND active=1").then(row=>row.total):1,
+        taskList(u),
+        requestList(u),
+        admin?all('SELECT audit.action,audit.entity,audit.created,users.name FROM audit JOIN users ON actor=users.id ORDER BY audit.id DESC LIMIT 12'):[],
+      ]);
+      const daily=rows.filter(row=>row.date===current);
+      return {today:current,settings:{timezone:preferences.timezone,...workingShift},daily,rows,total,tasks,requests,activities};
     }
     if(route==='/notifications'&&!writing){(await reminders());return (await all('SELECT * FROM notifications WHERE recipient=? ORDER BY id DESC LIMIT 100',u.id));}
     if(route==='/notifications/read'&&writing){(await run('UPDATE notifications SET read=1 WHERE recipient=?',u.id));return ok;}

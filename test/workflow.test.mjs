@@ -55,18 +55,19 @@ test('admin and employee workflows use isolated records and audited transitions'
   const {token:other}=await login('EMP-001','Welcome@2026!');
   for(const token of [employee,other])await mutate(token,'/password',{current:'Welcome@2026!',password:'New-Employee@2026!'});
   await call('/employees',{token:employee,status:403});
-  await mutate(employee,'/attendance/scan',{barcode:person.barcode,mode:'Check in'},403);
-  await mutate(admin,'/attendance/scan',{barcode:person.barcode,mode:'Check out'},409);
-  const scanned=await mutate(admin,'/attendance/scan',{barcode:person.barcode.toUpperCase(),mode:'Check in'});
+  await mutate(admin,'/attendance/scan',{barcode:person.barcode,mode:'Check in'},403);
+  await mutate(other,'/attendance/scan',{barcode:person.barcode,mode:'Check in'},404);
+  await mutate(employee,'/attendance/scan',{barcode:person.barcode,mode:'Check out'},409);
+  const scanned=await mutate(employee,'/attendance/scan',{barcode:person.barcode.toUpperCase(),mode:'Check in'});
   assert.equal(scanned.employee,person.id);
-  await mutate(admin,'/attendance/scan',{barcode:person.barcode,mode:'Check in'},409);
-  await mutate(admin,'/attendance/scan',{barcode:person.barcode,mode:'Check out'},409);
+  await mutate(employee,'/attendance/scan',{barcode:person.barcode,mode:'Check in'},409);
+  await mutate(employee,'/attendance/scan',{barcode:person.barcode,mode:'Check out'},409);
   // Move only the test clock fixture forward relative to check-in and shift end.
   const fixture=new DatabaseSync(join(dir,'staff.sqlite'));
   fixture.prepare('UPDATE attendance SET check_in=?,scheduled_out=? WHERE id=?')
     .run(iso(Date.now()-7200000),iso(Date.now()-3660000),scanned.id);
   fixture.close();
-  const checkedOut=await mutate(admin,'/attendance/scan',{barcode:person.barcode,mode:'Check out'});
+  const checkedOut=await mutate(employee,'/attendance/scan',{barcode:person.barcode,mode:'Check out'});
   assert.ok(checkedOut.check_out);
   assert.ok(checkedOut.overtime>=61);
   const yesterday=day(today,-1);

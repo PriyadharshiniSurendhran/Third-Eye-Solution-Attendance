@@ -140,8 +140,8 @@ export function createApp({db,readMigration,hosted=false}){
     return (await get('SELECT * FROM attendance WHERE employee=? AND date=?',value.employee,value.date));
   }
   async function scan(b,actor){
-    const person=(await get("SELECT "+publicFields+" FROM users WHERE barcode=? AND role='EMPLOYEE' AND active=1",str(b.barcode,100).toLowerCase()));
-    if(!person)fail('Active employee barcode not found.',404);
+    const person=(await get("SELECT "+publicFields+" FROM users WHERE id=? AND barcode=? AND role='EMPLOYEE' AND active=1",actor,str(b.barcode,100).toLowerCase()));
+    if(!person)fail('Enter the barcode assigned to your employee account.',404);
     const mode=choice(b.mode,['Check in','Check out']);
     const s=(await settings()),now=iso(),current=local(now,s.timezone).slice(0,10);
     const open=(await get('SELECT * FROM attendance WHERE employee=? AND check_out IS NULL ORDER BY date DESC LIMIT 1',person.id));
@@ -444,6 +444,10 @@ export function createApp({db,readMigration,hosted=false}){
       if(!(await run("UPDATE requests SET status='Cancelled' WHERE id=? AND employee=? AND status='Pending'",id,u.id)).changes)fail('Request cannot be cancelled.',409);
       return ok;
     }
+    if(route==='/attendance/scan'&&writing){
+      if(admin)fail('Employee access required.',403);
+      return transaction(()=>scan(b,u.id));
+    }
     if(!admin)fail('Administrator access required.',403);
     if(route==='/employees'&&!writing)return (await all("SELECT "+publicFields+" FROM users WHERE role='EMPLOYEE' ORDER BY name"));
     if(route==='/employees'&&writing)return (await transaction(async ()=>{
@@ -472,7 +476,6 @@ export function createApp({db,readMigration,hosted=false}){
       (await audit(u.id,'Reset password','user',person.id));
       return ok;
     }));
-    if(route==='/attendance/scan'&&writing)return (await transaction(async ()=>(await scan(b,u.id))));
     if(route==='/attendance/correct'&&writing)return (await transaction(async ()=>{
       const person=(await employee(b.employee)),d=date(b.date),s=(await settings());
       const before=(await get('SELECT * FROM attendance WHERE employee=? AND date=?',person.id,d));

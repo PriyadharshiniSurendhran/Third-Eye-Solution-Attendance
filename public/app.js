@@ -17,7 +17,7 @@ const esc=(value)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 const paths={dashboard:'Dashboard',employees:'Employees',scan:'Scan attendance',attendance:'Attendance reports',tasks:'Tasks',verification:'Task verification',requests:'Leave & permissions',notifications:'Notifications',settings:'Settings'};
 const state={user:null,timezone:'Asia/Kolkata',employees:[],query:{},notifications:[],data:null};
 const admin=()=>state.user?.role==='ADMIN';
-const navigation=()=>admin()?Object.keys(paths):['dashboard','attendance','tasks','requests','notifications'];
+const navigation=()=>admin()?Object.keys(paths).filter(key=>key!=='scan'):['dashboard','scan','attendance','tasks','requests','notifications'];
 const page=()=>navigation().includes(location.hash.slice(1))?location.hash.slice(1):'dashboard';
 const dateOnly=(distance=0)=>{
   const local=new Intl.DateTimeFormat('en-CA',{timeZone:state.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -69,7 +69,7 @@ async function api(path,body){
   const payload=await response.json();
   if(!response.ok){
     const error=Object.assign(new Error(payload.error),{status:response.status});
-    if(error.status===401&&state.user){invalidatePageCache();state.user=null;login();}
+    if(error.status===401&&state.user){invalidatePageCache();state.user=null;state.scan=null;login();}
     throw error;
   }
   if(body!==undefined)invalidatePageCache();
@@ -175,7 +175,7 @@ function dashboard(data){
     ['Employees on leave',daily.filter(r=>r.status==='On Leave').length,'requests'],['Pending task reports',reports,'tasks'],
     ['Pending requests',pending,'notifications'],['Overtime today',daily.reduce((n,r)=>n+r.overtime,0)+' min','attendance']];
   const stats=chartRows.filter(r=>r.date>=dates[0]&&r.date<=dates.at(-1));
-  return title('Workforce overview',new Intl.DateTimeFormat('en-IN',{dateStyle:'full',timeZone:state.timezone}).format(new Date()),btn('Add employee','employee-add')+link('Scan attendance','#scan','primary'))+
+  return title('Workforce overview',new Intl.DateTimeFormat('en-IN',{dateStyle:'full',timeZone:state.timezone}).format(new Date()),btn('Add employee','employee-add'))+
     '<div class="grid metrics">'+metrics.map(m=>metric(...m)).join('')+'</div><div class="grid columns"><div>'+
     '<section class="panel"><div class="section-head"><h2>Attendance overview</h2><div class="actions">'+'<form id="dashboard-chart" class="filters">'+select('Period','period',chartPeriods,period)+select('Employee','employee',[['','All employees'],...personOptions()],employee)+'</form>'+'</div></div><p class="sub">'+stats.filter(r=>r.check_in).length+' check-ins · '+stats.reduce((sum,r)=>sum+r.overtime,0)+' overtime minutes</p>'+chart(stats,dates)+'</section>'+
     panel('Recent activity',list(data.activities.slice(0,7).map(r=>[esc(r.action+' · '+r.name),esc(time(r.created,true))]),'Activity will appear here.'))+'</div><div>'+
@@ -198,8 +198,8 @@ function employees(data){
     ]))+'</section>';
 }
 function scanPage(){
-  return title('Scan attendance','Record a check-in or check-out using an employee barcode.')+
-    '<section class="panel scanner"><h2>Manual barcode entry</h2><p class="sub">Copy the barcode value from Employees → Details, then choose Check in or Check out.</p><form class="form" id="scan">'+
+  return title('Scan attendance','Record your check-in or check-out with your employee barcode.')+
+    '<section class="panel scanner"><h2>Manual barcode entry</h2><p class="sub">Enter the barcode on your employee ID card, then choose Check in or Check out.</p><form class="form" id="scan">'+
     select('Scan mode','mode',['Check in','Check out'],state.query.mode)+input('Employee barcode','barcode','','text','required autocomplete="off" autofocus spellcheck="false"')+
     '<div class="actions"><button class="btn primary">Record scan</button></div></form>'+
     (state.scan?'<p class="notice">'+esc(state.scan.name+' · '+time(state.scan.check_out||state.scan.check_in,true)+' · '+state.scan.late+' min late · '+state.scan.overtime+' min overtime')+'</p>':'')+'</section>';
@@ -411,7 +411,7 @@ const actionHandlers={
   close:closeDialog,sidebar:()=>document.body.classList.toggle('compact'),
   print:()=>window.print(),csv,excel,
   logout:async()=>{
-    await api('/logout',{});closeDialog();state.user=null;state.query={};state.notifications=[];state.employees=[];state.data=null;
+    await api('/logout',{});closeDialog();state.user=null;state.query={};state.notifications=[];state.employees=[];state.data=null;state.scan=null;
     history.replaceState(null,'',location.pathname+'?signin');login();
   },
   profile:()=>formDialog('Edit profile',input('Phone','phone',state.user.phone,'tel')+input('Email','email',state.user.email,'email')+upload('Profile photo','photo',true),'Save profile',b=>api('/profile',b)),

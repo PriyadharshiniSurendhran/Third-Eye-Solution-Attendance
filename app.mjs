@@ -360,7 +360,7 @@ export function createApp({db,readMigration,hosted=false}){
       const preferences=await settings();
       const current=local(Date.now(),preferences.timezone).slice(0,10), own=admin?null:u.id;
       const [rows,workingShift,total,tasks,requests,activities]=await Promise.all([
-        report(new URLSearchParams({from:day(current,-29),to:current}),own),
+        report(new URLSearchParams({from:day(current,admin?-61:-29),to:current}),own),
         shiftSettings(u,current,preferences),
         admin?get("SELECT COUNT(*) AS total FROM users WHERE role='EMPLOYEE' AND active=1").then(row=>row.total):1,
         taskList(u),
@@ -415,10 +415,24 @@ export function createApp({db,readMigration,hosted=false}){
     }));
     if(route==='/requests'&&writing)return (await transaction(async ()=>{
       if(admin)fail('Employee access required.',403);
-      const type=choice(b.type,requestTypes), start=date(b.start_date),end=date(b.end_date);
-      const startTime=type==='Full-Day Leave'?null:clock(b.start_time),endTime=type==='Full-Day Leave'?null:clock(b.end_time);
-      if(start<day((await today()),(await settings()).leave_notice)||end<start||end>day(start,366)||(start===end&&startTime&&endTime<=startTime))fail('Choose a valid advance request period and meet the configured minimum notice.');
-      if(startTime&&(instant(start,startTime,(await settings()).timezone)<iso()))fail('Choose a future start time.');
+      const type=choice(b.type,requestTypes),requestedDate=date(b.start_date);
+      let start=requestedDate;
+      const preferences=await settings(),zone=preferences.timezone;
+      let end=date(b.end_date),startTime=null,endTime=null;
+      if(type==='Half-Day Leave'&&b.half){
+        const half=choice(b.half,['First half','Second half']);
+        const [shiftStart,shiftEnd]=await schedule(u,start,preferences);
+        const midpoint=Math.floor((Date.parse(shiftStart)+Date.parse(shiftEnd))/120000)*60000;
+        const from=local(half==='First half'?shiftStart:midpoint,zone);
+        const to=local(half==='First half'?midpoint:shiftEnd,zone);
+        start=from.slice(0,10);
+        startTime=from.slice(11,16);endTime=to.slice(11,16);end=to.slice(0,10);
+      }else if(type!=='Full-Day Leave'){
+        startTime=type==='Late Arrival Permission'&&!b.start_time?(await shiftSettings(u,start,preferences)).start:clock(b.start_time);
+        endTime=clock(b.end_time);
+      }
+      if(requestedDate<day(local(Date.now(),zone).slice(0,10),preferences.leave_notice)||end<start||end>day(start,366)||(start===end&&startTime&&endTime<=startTime))fail('Choose a valid advance request period and meet the configured minimum notice.');
+      if(startTime&&instant(start,startTime,zone)<iso())fail('Choose a future start time.');
       const file=(await saveFile(b.file,u.id));
       const id=(await run('INSERT INTO requests(employee,type,start_date,end_date,start_time,end_time,reason,file) VALUES (?,?,?,?,?,?,?,?)',u.id,type,start,end,startTime,endTime,str(b.reason,3000),file)).lastInsertRowid;
       (await audit(u.id,'Submit request','request',id));
@@ -476,15 +490,42 @@ export function createApp({db,readMigration,hosted=false}){
       return saved;
     }));
     if(route==='/tasks'&&writing)return (await transaction(async ()=>{
-      const person=(await employee(b.employee));
-      if(!person.active)fail('Choose an active employee.');
-      const assigned=date(b.assigned),due=instant(date(b.due?.slice(0,10)),clock(b.due?.slice(11)),(await settings()).timezone);
-      if(local(due,(await settings()).timezone).slice(0,10)<assigned)fail('Deadline precedes assignment date.');
-      const title=str(b.title),file=(await saveFile(b.file,u.id));
-      const id=(await run('INSERT INTO tasks(employee,title,description,priority,assigned,due,mandatory,attachment) VALUES (?,?,?,?,?,?,?,?)',
-        person.id,title,str(b.description,5000),choice(b.priority,['Low','Medium','High','Urgent']),assigned,due,b.mandatory===true?1:0,file)).lastInsertRowid;
-      (await audit(u.id,'Assign task','task',id));
-      (await notify(person.id,'New task: '+title));
+      const ids=Array.isArray(b.employees)?b.employees:[b.employee];
+      if(!ids.length||ids.length>100||(b.id&&ids.length!==1))fail('Choose between 1 and 100 employees, or one employee when editing.');
+      const task=b.id?await get('SELECT * FROM tasks WHERE id=?',integer(b.id,1,Number.MAX_SAFE_INTEGER)):null;
+      if(b.id&&!task)fail('Task not found.',404);
+      const people=[];
+      for(const id of new Set(ids.map(id=>integer(id,1,Number.MAX_SAFE_INTEGER)))){
+        const person=await employee(id);
+        if(!person.active&&task?.employee!==person.id)fail('Choose an active employee.');
+        people.push(person);
+      }
+      const zone=(await settings()).timezone;
+      const assigned=date(b.assigned),due=instant(date(b.due?.slice(0,10)),clock(b.due?.slice(11)),zone);
+      if(local(due,zone).slice(0,10)<assigned)fail('Deadline precedes assignment date.');
+      const title=str(b.title),description=str(b.description,5000),priority=choice(b.priority,['Low','Medium','High','Urgent']);
+      const mandatory=b.mandatory===true?1:0;
+      const file=await saveFile(b.file,u.id);
+      if(task){
+        const person=people[0],reassigned=task.employee!==person.id;
+        if(reassigned&&(!['Assigned','In Progress'].includes(task.status)||await get('SELECT id FROM submissions WHERE task=?',task.id))){
+          fail('Only tasks without submitted work can be reassigned.',409);
+        }
+        await run('UPDATE tasks SET employee=?,title=?,description=?,priority=?,assigned=?,due=?,mandatory=?,attachment=?,status=? WHERE id=?',
+          person.id,title,description,priority,assigned,due,mandatory,file??task.attachment,reassigned?'Assigned':task.status,task.id);
+        await audit(u.id,reassigned?'Reassign task':'Edit task','task',task.id,reassigned?{from:task.employee,to:person.id}:null);
+        if(reassigned){
+          await notify(task.employee,'Task reassigned: '+task.title);
+          await notify(person.id,'New task: '+title);
+        }
+        return ok;
+      }
+      for(const person of people){
+        const id=(await run('INSERT INTO tasks(employee,title,description,priority,assigned,due,mandatory,attachment) VALUES (?,?,?,?,?,?,?,?)',
+          person.id,title,description,priority,assigned,due,mandatory,file)).lastInsertRowid;
+        await audit(u.id,'Assign task','task',id);
+        await notify(person.id,'New task: '+title);
+      }
       return ok;
     }));
     if(route==='/tasks/review'&&writing)return (await transaction(async ()=>{

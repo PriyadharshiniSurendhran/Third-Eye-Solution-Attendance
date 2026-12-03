@@ -14,7 +14,7 @@ const icons={
 };
 const icon=(name)=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[name]+'"/></svg>';
 const esc=(value)=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const paths={dashboard:'Overview',employees:'Employees',scan:'Scan attendance',attendance:'Attendance reports',tasks:'Tasks',verification:'Task verification',requests:'Leave & permissions',notifications:'Notifications',settings:'Settings'};
+const paths={dashboard:'Dashboard',employees:'Employees',scan:'Scan attendance',attendance:'Attendance reports',tasks:'Tasks',verification:'Task verification',requests:'Leave & permissions',notifications:'Notifications',settings:'Settings'};
 const state={user:null,timezone:'Asia/Kolkata',employees:[],query:{},notifications:[],data:null};
 const admin=()=>state.user?.role==='ADMIN';
 const navigation=()=>admin()?Object.keys(paths):['dashboard','attendance','tasks','requests','notifications'];
@@ -102,7 +102,8 @@ async function serialize(form){
     });
     result[key]={name:value.name,mime:value.type,data};
   }
-  for(const checkbox of form.querySelectorAll('input[type=checkbox]'))result[checkbox.name]=checkbox.checked;
+  if(form.querySelector('[name=employees]'))result.employees=new FormData(form).getAll('employees');
+  for(const checkbox of form.querySelectorAll('input[type=checkbox]:not([name=employees])'))result[checkbox.name]=checkbox.checked;
   return result;
 }
 async function busy(button,work){
@@ -121,8 +122,23 @@ function shell(contents){
    (admin()?'<form id="search"><input type="search" name="search" aria-label="Search employees" placeholder="Search employees" value="'+esc(state.query.search)+'"></form>':'')+
    '<a class="icon" href="#notifications" aria-label="Notifications">'+icon('notifications')+(unread?'<span class="count">'+unread+'</span>':'')+'</a><details><summary aria-label="Account menu">'+avatar(state.user)+'</summary><div class="menu">'+btn('Profile','profile')+btn('Change password','password')+btn('Sign out','logout')+'</div></details></header><main class="main">'+contents+'</main></div></div>';
 }
-function chart(rows,period){
-  const dates=Array.from({length:period},(_,i)=>dateOnly(i-period+1));
+const chartPeriods=[['last-week','Last week'],['this-week','This week'],['last-7','Last 7 days'],['this-month','This month'],['last-month','Last month']];
+function chartDates(today,period){
+  const anchor=Date.parse(today+'T00:00:00Z'),weekday=(new Date(anchor).getUTCDay()+6)%7;
+  const move=(value,days)=>new Date(Date.parse(value+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
+  const month=today.slice(0,7)+'-01',week=move(today,-weekday);
+  const previousMonthEnd=move(month,-1);
+  const [from,to]={
+    'last-week':[move(week,-7),move(week,-1)],
+    'this-week':[week,today],
+    'last-7':[move(today,-6),today],
+    'this-month':[month,today],
+    'last-month':[previousMonthEnd.slice(0,7)+'-01',previousMonthEnd],
+  }[period];
+  return Array.from({length:Math.round((Date.parse(to)-Date.parse(from))/86400000)+1},(_,i)=>move(from,i));
+}
+function chart(rows,dates){
+  const period=dates.length;
   const buckets=dates.map(d=>{
     const group=rows.filter(r=>r.date===d);
     return {date:d,present:group.filter(r=>r.check_in).length,absent:group.filter(r=>r.status==='Absent').length};
@@ -151,15 +167,17 @@ function dashboard(data){
       panel('Leave request status',list(requests.slice(0,5).map(r=>[esc(r.type),status(r.status)]),'No requests yet.'))+
       panel('Recent notifications',list(state.notifications.slice(0,5).map(n=>[esc(n.message),esc(time(n.created))]),'No notifications yet.'))+'</div></div>';
   }
-  const period=state.query.period===30?30:7;
+  const period=state.query.period||'last-7',employee=state.query.chartEmployee||'';
+  const dates=chartDates(today,period);
+  const chartRows=rows.filter(row=>!employee||String(row.employee)===employee);
   const metrics=[['Total employees',data.total,'employees'],['Present today',daily.filter(r=>r.check_in).length,'verification'],
     ['Absent today',daily.filter(r=>r.status==='Absent').length,'employees'],['Late arrivals',daily.filter(r=>r.late).length,'attendance'],
     ['Employees on leave',daily.filter(r=>r.status==='On Leave').length,'requests'],['Pending task reports',reports,'tasks'],
     ['Pending requests',pending,'notifications'],['Overtime today',daily.reduce((n,r)=>n+r.overtime,0)+' min','attendance']];
-  const stats=rows.filter(r=>r.date>=dateOnly(1-period));
+  const stats=chartRows.filter(r=>r.date>=dates[0]&&r.date<=dates.at(-1));
   return title('Workforce overview',new Intl.DateTimeFormat('en-IN',{dateStyle:'full',timeZone:state.timezone}).format(new Date()),btn('Add employee','employee-add')+link('Scan attendance','#scan','primary'))+
     '<div class="grid metrics">'+metrics.map(m=>metric(...m)).join('')+'</div><div class="grid columns"><div>'+
-    '<section class="panel"><div class="section-head"><h2>Attendance overview</h2><div class="actions">'+btn('7 days','week',period===7?'primary':'')+btn('30 days','month',period===30?'primary':'')+'</div></div><p class="sub">'+stats.filter(r=>r.check_in).length+' check-ins · '+stats.reduce((sum,r)=>sum+r.overtime,0)+' overtime minutes</p>'+chart(rows,period)+'</section>'+
+    '<section class="panel"><div class="section-head"><h2>Attendance overview</h2><div class="actions">'+'<form id="dashboard-chart" class="filters">'+select('Period','period',chartPeriods,period)+select('Employee','employee',[['','All employees'],...personOptions()],employee)+'</form>'+'</div></div><p class="sub">'+stats.filter(r=>r.check_in).length+' check-ins · '+stats.reduce((sum,r)=>sum+r.overtime,0)+' overtime minutes</p>'+chart(stats,dates)+'</section>'+
     panel('Recent activity',list(data.activities.slice(0,7).map(r=>[esc(r.action+' · '+r.name),esc(time(r.created,true))]),'Activity will appear here.'))+'</div><div>'+
     panel('Pending approvals',list([[link('Task reports','#verification'),status(reports+' pending')],[link('Leave and permissions','#requests'),status(pending+' pending')]],''))+
     panel('Quick actions','<p class="actions">'+btn('Assign task','task-add')+link('Attendance reports','#attendance')+'</p>')+'</div></div>';
@@ -186,18 +204,17 @@ function scanPage(){
     '<div class="actions"><button class="btn primary">Record scan</button></div></form>'+
     (state.scan?'<p class="notice">'+esc(state.scan.name+' · '+time(state.scan.check_out||state.scan.check_in,true)+' · '+state.scan.late+' min late · '+state.scan.overtime+' min overtime')+'</p>':'')+'</section>';
 }
-const attendanceStatuses=['Present','Late','Permission','Early Departure','Overtime','Absent','Incomplete Attendance','Holiday','On Leave','Scheduled'];
 const personOptions=(activeOnly=false)=>state.employees.filter(p=>!activeOnly||p.active).map(p=>[p.id,p.username+' · '+p.name]);
 function attendance(data){
   const q=state.query.attendance||{};
   state.exportHeaders=['Employee ID','Name','Department','Date','Assigned in','Check-in','Late minutes','Assigned out','Check-out','Early minutes','Permission minutes','Overtime minutes','Status','Corrections'];
   state.exportRows=data.map(r=>[r.username,r.name,r.department,r.date,time(r.scheduled_in,true),time(r.check_in,true),r.late,time(r.scheduled_out,true),time(r.check_out,true),r.early,r.permission,r.overtime,r.status,r.corrections.map(e=>e.admin+' — '+e.reason).join(' | ')]);
   return title('Attendance reports','Review shift attendance, exceptions and correction history.',
-   btn('CSV','csv')+btn('Excel','excel')+btn('Print / PDF','print')+(admin()?btn('Correct attendance','correction','primary'):''))+
-   '<section class="panel"><form class="filters" id="attendance-filter">'+select('Range','preset',[['day','Daily'],['week','Weekly'],['month','Monthly'],['custom','Custom']],q.preset||'day')+
+   btn('CSV','csv')+btn('Excel','excel')+btn('Print / PDF','print'))+
+   '<section class="panel"><form class="filters" id="attendance-filter">'+
    input('From','from',q.from||dateOnly(),'date','required')+input('To','to',q.to||dateOnly(),'date','required')+
    (admin()?select('Employee','employee',[['','All employees'],...personOptions()],q.employee)+select('Department','department',[['','All departments'],...new Set(state.employees.map(p=>p.department).filter(Boolean))],q.department):'')+
-   select('Status','status',[['','All statuses'],...attendanceStatuses],q.status)+'<button class="btn">Apply filters</button></form>'+
+   '<button class="btn">Apply filters</button></form>'+
    '<p class="sub">'+data.length+' records · '+data.filter(r=>r.check_in).length+' check-ins · '+data.reduce((sum,r)=>sum+r.overtime,0)+' overtime minutes</p>'+
    table(['Employee','Date','Assigned in','Check-in','Late','Assigned out','Check-out','Early','Permission','Overtime','Status','Corrections'],data.map(r=>[
      esc(r.name+' · '+r.username),esc(r.date),esc(time(r.scheduled_in)),esc(time(r.check_in)),r.late,esc(time(r.scheduled_out)),esc(time(r.check_out)),r.early,r.permission,r.overtime,status(r.status),
@@ -211,7 +228,7 @@ function tasks(data,review=false){
     '<section class="panel">'+table(['Task',...(admin()?['Employee']:[]),'Due','Status',...(review?['Submitted','Report']:[]),'Actions'],rows.map(t=>[
       '<strong>'+esc(t.title)+'</strong><div class="muted">'+esc(t.priority)+'</div>',...(admin()?[esc(t.name+' · '+t.username)]:[]),
       esc(time(t.due,true)),status(t.display_status),...(review?[esc(time(t.submitted,true)),download(t.report,'Download')]:[]),
-      '<div class="actions">'+btn('Details','task-detail:'+t.id)+(review&&['Submitted','Under Review'].includes(t.status)?btn('Review','task-review:'+t.id,'primary'):'')+
+      '<div class="actions">'+btn('Details','task-detail:'+t.id)+(admin()&&!review?btn('Edit','task-edit:'+t.id):'')+(review&&['Submitted','Under Review'].includes(t.status)?btn('Review','task-review:'+t.id,'primary'):'')+
       (!admin()&&['Assigned','In Progress','Rejected'].includes(t.status)?btn(t.status==='Rejected'?'Resubmit':'Submit','task-submit:'+t.id,'primary'):'')+'</div>'
     ]),review?'No reports have been submitted.':'No tasks found.')+'</section>';
 }
@@ -282,7 +299,7 @@ async function refresh({navigation=false}={}){
   }
   const revision=cacheRevision;
   const needsNotes=current==='notifications'||(current==='dashboard'&&!admin());
-  const needsPeople=admin()&&['attendance','requests'].includes(current);
+  const needsPeople=admin()&&['dashboard','attendance','requests'].includes(current);
   const isCurrent=()=>id===refreshId&&revision===cacheRevision&&current===page();
   const [next,notes,people]=await Promise.all([
     urls[current]?api(resource):null,
@@ -318,7 +335,7 @@ const required='required maxlength="200"';
 const passwordInput=(label,name)=>input(label,name,'','password','required minlength="12" maxlength="128" autocomplete="new-password"');
 function employeeForm(p={}){
   formDialog(p.id?'Edit employee':'Add employee',
-    (p.id?'':input('Employee ID','username','','text','required maxlength="40"')+passwordInput('Initial password','password'))+
+    (p.id?'':input('Employee ID','username','','text','required maxlength="40" pattern="[A-Za-z0-9_\\-]+" title="Letters, numbers, dashes and underscores"')+passwordInput('Initial password','password'))+
     input('Full name','name',p.name,'text',required)+input('Designation','designation',p.designation)+
     input('Department','department',p.department)+input('Phone','phone',p.phone,'tel')+input('Email','email',p.email,'email')+
     input('Joining date','joined',p.joined||dateOnly(),'date')+input('Assigned in-time','start',p.start,'time')+
@@ -336,14 +353,24 @@ function confirmAction(label,message,submit,save){
   if(dialog.open)dialog.close();
   formDialog(label,'<p class="wide">'+esc(message)+'</p>',submit,save);
 }
-function taskForm(){
-  if(!personOptions(true).length){toast('Create an active employee first.',true);return;}
-  formDialog('Assign task',select('Employee','employee',personOptions(true))+
-    input('Task title','title','','text',required)+textarea('Task overview','description')+
-    select('Priority','priority',['Low','Medium','High','Urgent'],'Medium')+
-    input('Assigned date','assigned',dateOnly(),'date','required')+input('Due date and time','due','','datetime-local','required')+
-    '<label class="check"><input type="checkbox" name="mandatory"> Report required</label>'+upload('Reference file'),
-    'Assign task',b=>api('/tasks',b));
+function taskForm(task=null){
+  const people=personOptions(true);
+  if(!people.length&&!task){toast('Create an active employee first.',true);return;}
+  const label=task?'Edit task':'Assign task';
+  let due='';
+  if(task){
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:state.timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(task.due));
+    const {year,month,day,hour,minute}=Object.fromEntries(parts.map(part=>[part.type,part.value]));
+    due=year+'-'+month+'-'+day+'T'+hour+':'+minute;
+    if(!people.some(([id])=>id===task.employee))people.unshift([task.employee,task.name+' · '+task.username]);
+  }
+  const assignees=task?select('Employee','employee',people,task.employee):
+    '<fieldset class="wide"><legend>Employees</legend>'+people.map(([id,name])=>'<label class="check"><input type="checkbox" name="employees" value="'+esc(id)+'"> '+esc(name)+'</label>').join('')+'</fieldset>';
+  formDialog(label,assignees+input('Task title','title',task?.title,'text',required)+textarea('Task overview','description')+
+    select('Priority','priority',['Low','Medium','High','Urgent'],task?.priority||'Medium')+
+    input('Assigned date','assigned',task?.assigned||dateOnly(),'date','required')+input('Due date and time','due',due,'datetime-local','required')+
+    '<label class="check"><input type="checkbox" name="mandatory" '+(task?.mandatory?'checked':'')+'> Report required</label>'+upload('Reference file'),
+    task?'Save task':'Assign task',b=>api('/tasks',{...b,id:task?.id}),form=>{if(task)form.elements.description.value=task.description;});
 }
 async function taskDetail(t){
   const history=await api('/tasks/history?id='+t.id);
@@ -383,8 +410,6 @@ function excel(){
 const actionHandlers={
   close:closeDialog,sidebar:()=>document.body.classList.toggle('compact'),
   print:()=>window.print(),csv,excel,
-  week:()=>{state.query.period=7;shell(dashboard(state.data));},
-  month:()=>{state.query.period=30;shell(dashboard(state.data));},
   logout:async()=>{
     await api('/logout',{});closeDialog();state.user=null;state.query={};state.notifications=[];state.employees=[];state.data=null;
     history.replaceState(null,'',location.pathname+'?signin');login();
@@ -400,12 +425,6 @@ const actionHandlers={
     const p=state.employees.find(person=>person.id===id);
     confirmAction(p.active?'Deactivate employee':'Activate employee',p.name,p.active?'Deactivate':'Activate',()=>api('/employees/status',{id,active:p.active?0:1}));
   },
-  correction:()=>{
-    if(!state.employees.length){toast('Add an employee before correcting attendance.',true);return;}
-    formDialog('Correct attendance',select('Employee','employee',personOptions())+input('Shift date','date',dateOnly(),'date','required')+
-    input('Check-in','check_in','','datetime-local','required')+input('Check-out','check_out','','datetime-local')+textarea('Reason','reason'),
-    'Save correction',b=>api('/attendance/correct',b));
-  },
   'audit-attendance':id=>{
     const item=state.data.find(r=>r.id===id);
     infoDialog('Attendance corrections',list(item.corrections.map(r=>[esc(r.admin+' · '+r.reason),esc(time(r.created,true))]),'No corrections.'));
@@ -414,6 +433,11 @@ const actionHandlers={
     const id=refreshId;
     state.employees=await api('/employees');
     if(id===refreshId)taskForm();
+  },
+  'task-edit':async taskId=>{
+    const id=refreshId,task=state.data.find(item=>item.id===taskId);
+    state.employees=await api('/employees');
+    if(id===refreshId&&task)taskForm(task);
   },
   'task-detail':id=>taskDetail(state.data.find(t=>t.id===id)),
   'task-start':async id=>{await api('/tasks/progress',{id});closeDialog();toast('Task started.');await refresh();},
@@ -430,13 +454,19 @@ const actionHandlers={
   },
   'request-add':()=>formDialog('New leave or permission request',select('Request type','type',types)+
     input('Start date','start_date',dateOnly(),'date','required')+input('End date','end_date',dateOnly(),'date','required')+
-    input('Start time','start_time','','time')+input('End time','end_time','','time')+textarea('Reason','reason')+upload('Supporting file'),
-    'Submit request',b=>api('/requests',b),form=>{
+    select('Half day','half',['First half','Second half'])+input('Start time','start_time','','time')+input('End time','end_time','','time')+textarea('Reason','reason')+upload('Supporting file'),
+    'Submit request',b=>api('/requests',{...b,end_date:b.end_date||b.start_date}),form=>{
       const update=()=>{
-        for(const name of ['start_time','end_time']){
-          const field=form.elements[name],timed=form.elements.type.value!=='Full-Day Leave';
-          field.required=timed;field.disabled=!timed;field.closest('label').hidden=!timed;
-        }
+        const type=form.elements.type.value;
+        const single=['Half-Day Leave','Late Arrival Permission'].includes(type);
+        const toggle=(name,visible)=>{
+          const field=form.elements[name];
+          field.required=visible;field.disabled=!visible;field.closest('label').hidden=!visible;
+        };
+        toggle('half',type==='Half-Day Leave');
+        toggle('end_date',!single);
+        toggle('start_time',!single&&type!=='Full-Day Leave');
+        toggle('end_time',!['Full-Day Leave','Half-Day Leave'].includes(type));
       };
       form.elements.type.addEventListener('change',update);update();
     }),
@@ -497,13 +527,11 @@ document.addEventListener('submit',event=>{
   });
 });
 document.addEventListener('change',event=>{
-  const field=event.target, form=field.form;
-  if(form?.id!=='attendance-filter')return;
-  if(field.name==='from'||field.name==='to'){form.elements.preset.value='custom';return;}
-  if(field.name!=='preset'||field.value==='custom')return;
-  const current=dateOnly(), dayOfWeek=new Date(current+'T00:00:00Z').getUTCDay();
-  const start=field.value==='week'?dateOnly(-((dayOfWeek+6)%7)):field.value==='month'?current.slice(0,7)+'-01':current;
-  form.elements.from.value=start;form.elements.to.value=current;
+  const form=event.target.form;
+  if(form?.id!=='dashboard-chart')return;
+  state.query.period=form.elements.period.value;
+  state.query.chartEmployee=form.elements.employee.value;
+  shell(dashboard(state.data));
 });
 window.addEventListener('hashchange',()=>{
   closeDialog();
